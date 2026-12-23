@@ -210,7 +210,7 @@ func (h *Handler) CreateSettlement(w http.ResponseWriter, r *http.Request) {
 	if payeeName == "" {
 		payeeName = "someone"
 	}
-	body := fmt.Sprintf("%s paid %s %d.%02d %s", payerName, payeeName, req.Amount/100, req.Amount%100, currency)
+	body := fmt.Sprintf("%s paid %s %s", payerName, payeeName, httpx.MoneyText(req.Amount, currency))
 	for _, nid := range []uuid.UUID{from, to} {
 		if nid == createdBy {
 			continue
