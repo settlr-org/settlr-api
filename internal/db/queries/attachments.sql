@@ -27,5 +27,3 @@ FROM expense_attachments a
 JOIN expenses e ON e.id = a.expense_id
 WHERE a.id = $1 AND e.deleted_at IS NULL;
 
--- name: CheckAttachmentGroupMember :one
-SELECT EXISTS (SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member;

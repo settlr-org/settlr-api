@@ -6,9 +6,6 @@
 -- Checks membership and returns role if present. Used ~30+ times across handlers.
 SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2;
 
--- name: GetMemberRole :one
-SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2;
-
 -- name: ListGroups :many
 SELECT
     g.id,

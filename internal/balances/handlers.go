@@ -8,6 +8,7 @@ import (
 
 	db "github.com/settlr-org/settlr-api/internal/db"
 	"github.com/settlr-org/settlr-api/internal/debts"
+	"github.com/settlr-org/settlr-api/internal/groups"
 	"github.com/settlr-org/settlr-api/internal/httpx"
 )
 
@@ -32,16 +33,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handler) h
 	mux.Handle("GET /api/v1/me/balances", authMw(http.HandlerFunc(h.GetMyBalances)))
 }
 
-func (h *Handler) isMember(r *http.Request, groupID uuid.UUID) bool {
-	uid, _ := httpx.GetUserID(r.Context())
-	userID, _ := uuid.Parse(uid)
-	q := h.ensureQueries()
-	if role, err := q.IsMember(r.Context(), db.IsMemberParams{GroupID: groupID, UserID: userID}); err == nil && role != "" {
-		return true
-	}
-	return false
-}
-
 // GetBalances computes per-member net balances for a group.
 // balance = total_paid - total_owed + settlements_received - settlements_paid (via settlements logic: from gets +amount, to gets -amount)
 func (h *Handler) GetBalances(w http.ResponseWriter, r *http.Request) {
@@ -50,8 +41,10 @@ func (h *Handler) GetBalances(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if !h.isMember(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.ensureQueries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	balMap, err := h.computeBalances(r, groupID)
@@ -80,8 +73,10 @@ func (h *Handler) GetDebts(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if !h.isMember(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.ensureQueries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	balMap, err := h.computeBalances(r, groupID)

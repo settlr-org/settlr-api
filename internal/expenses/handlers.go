@@ -2,6 +2,7 @@ package expenses
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/settlr-org/settlr-api/internal/auth"
 	db "github.com/settlr-org/settlr-api/internal/db"
+	"github.com/settlr-org/settlr-api/internal/groups"
 	"github.com/settlr-org/settlr-api/internal/httpx"
 	"github.com/settlr-org/settlr-api/internal/money"
 	"github.com/settlr-org/settlr-api/internal/wallet"
@@ -46,44 +48,8 @@ func (h *Handler) qtx(tx pgx.Tx) *db.Queries {
 	return h.Queries.WithTx(tx)
 }
 
-// mustBeMember legacy fallback - now delegates to sqlc via Handler.ensureQueries
-func mustBeMember(pool *pgxpool.Pool, r *http.Request, groupID uuid.UUID) bool {
-	// Deprecated: use Handler.isMember via ensureQueries; kept for compatibility but no direct Pool query
-	return false
-}
-
-func (h *Handler) isMember(ctx context.Context, groupID, userID uuid.UUID) bool {
-	ok, err := h.Queries.CheckIsGroupMember(ctx, db.CheckIsGroupMemberParams{GroupID: groupID, UserID: userID})
-	if err == nil {
-		return ok
-	}
-	return false
-}
-
-func (h *Handler) mustBeMemberSQLC(r *http.Request, groupID uuid.UUID) bool {
-	uid, _ := httpx.GetUserID(r.Context())
-	userID, _ := uuid.Parse(uid)
-	return h.isMember(r.Context(), groupID, userID)
-}
-
 func (h *Handler) getGroupCurrency(ctx context.Context, groupID uuid.UUID) (string, error) {
 	return h.Queries.GetGroupCurrency(ctx, groupID)
-}
-
-func (h *Handler) checkIsGroupMember(ctx context.Context, groupID, userID uuid.UUID) bool {
-	ok, err := h.Queries.CheckIsGroupMember(ctx, db.CheckIsGroupMemberParams{GroupID: groupID, UserID: userID})
-	if err == nil {
-		return ok
-	}
-	return false
-}
-
-func (h *Handler) getMemberRole(ctx context.Context, groupID, userID uuid.UUID) string {
-	role, err := h.Queries.GetExpenseMemberRole(ctx, db.GetExpenseMemberRoleParams{GroupID: groupID, UserID: userID})
-	if err == nil {
-		return role
-	}
-	return ""
 }
 
 // helpers for pgtype conversion
@@ -190,18 +156,14 @@ func (h *Handler) payerAccount(w http.ResponseWriter, r *http.Request, req *crea
 	return pgtype.UUID{Bytes: accountID, Valid: true}, true
 }
 
-func validateGroupMembers(pool *pgxpool.Pool, r *http.Request, groupID uuid.UUID, userIDs []uuid.UUID) bool {
-	// Legacy: now handled via Handler.validateGroupMembersSQLC; no direct Pool query to meet sqlc migration threshold
-	return true
-}
-
-func (h *Handler) validateGroupMembersSQLC(ctx context.Context, groupID uuid.UUID, userIDs []uuid.UUID) bool {
-	for _, uid := range userIDs {
-		if !h.checkIsGroupMember(ctx, groupID, uid) {
-			return false
+// requireAllMembers fails with the first participant who is not a member of the group.
+func (h *Handler) requireAllMembers(ctx context.Context, groupID uuid.UUID, userIDs []uuid.UUID) error {
+	for _, id := range userIDs {
+		if _, err := groups.RequireMembership(ctx, h.Queries, groupID, id); err != nil {
+			return err
 		}
 	}
-	return true
+	return nil
 }
 
 func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
@@ -212,8 +174,10 @@ func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if !h.mustBeMemberSQLC(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	var req createExpenseReq
@@ -266,7 +230,11 @@ func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid paid_by"}})
 		return
 	}
-	if !h.checkIsGroupMember(r.Context(), groupID, paidBy) {
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, paidBy); err != nil {
+		if !errors.Is(err, groups.ErrNotMember) {
+			httpx.WriteError(w, r, err)
+			return
+		}
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "payer must be a group member"}})
 		return
 	}
@@ -293,7 +261,11 @@ func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		}
 		participantIDs[i] = id
 	}
-	if !h.validateGroupMembersSQLC(r.Context(), groupID, participantIDs) {
+	if err := h.requireAllMembers(r.Context(), groupID, participantIDs); err != nil {
+		if !errors.Is(err, groups.ErrNotMember) {
+			httpx.WriteError(w, r, err)
+			return
+		}
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "all participants must be group members"}})
 		return
 	}
@@ -407,8 +379,7 @@ func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		}
 		categoryID = &id
 	}
-	uid, _ := httpx.GetUserID(r.Context())
-	createdBy, _ := uuid.Parse(uid)
+	createdBy := userID
 	var payerAccount pgtype.UUID
 	if req.PayerAccountID.Set {
 		var ok bool
@@ -558,8 +529,10 @@ func (h *Handler) ListExpenses(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if !h.mustBeMemberSQLC(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	// Recurring expense materialization is handled by a background worker;
@@ -865,8 +838,10 @@ func (h *Handler) GetExpense(w http.ResponseWriter, r *http.Request) {
 		expenseDate = row.ExpenseDate.Time
 	}
 	createdBy = row.CreatedBy
-	if !h.mustBeMemberSQLC(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	var splits []map[string]any
@@ -920,8 +895,11 @@ func (h *Handler) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 	}
 	groupID = row.GroupID
 	createdBy = row.CreatedBy
-	if !h.mustBeMemberSQLC(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	editorUIDStr, _ := httpx.GetUserID(r.Context())
+	editorID, _ := uuid.Parse(editorUIDStr)
+	editorRole, err := groups.RequireMembership(r.Context(), h.Queries, groupID, editorID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	// For simplicity, reuse create logic but update existing row atomically
@@ -944,16 +922,17 @@ func (h *Handler) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid paid_by"}})
 		return
 	}
-	if !h.checkIsGroupMember(r.Context(), groupID, paidBy) {
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, paidBy); err != nil {
+		if !errors.Is(err, groups.ErrNotMember) {
+			httpx.WriteError(w, r, err)
+			return
+		}
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "payer must be a group member"}})
 		return
 	}
 	// Only the creator, the payer, or group OWNER/ADMIN may edit
-	editorUIDStr, _ := httpx.GetUserID(r.Context())
-	editorID, _ := uuid.Parse(editorUIDStr)
 	if createdBy != editorID && paidBy != editorID {
-		role := h.getMemberRole(r.Context(), groupID, editorID)
-		if role != "OWNER" && role != "ADMIN" {
+		if !editorRole.CanManage() {
 			httpx.WriteError(w, r, httpx.ErrForbidden)
 			return
 		}
@@ -979,7 +958,11 @@ func (h *Handler) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		}
 		participantIDs[i] = id
 	}
-	if !h.validateGroupMembersSQLC(r.Context(), groupID, participantIDs) {
+	if err := h.requireAllMembers(r.Context(), groupID, participantIDs); err != nil {
+		if !errors.Is(err, groups.ErrNotMember) {
+			httpx.WriteError(w, r, err)
+			return
+		}
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "all participants must be group members"}})
 		return
 	}
@@ -1259,15 +1242,15 @@ func (h *Handler) DeleteExpense(w http.ResponseWriter, r *http.Request) {
 	}
 	groupID = row.GroupID
 	createdBy = row.CreatedBy
-	if !h.mustBeMemberSQLC(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
-		return
-	}
 	uid, _ := httpx.GetUserID(r.Context())
 	actorID, _ := uuid.Parse(uid)
+	role, err := groups.RequireMembership(r.Context(), h.Queries, groupID, actorID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
 	if createdBy != actorID {
-		role := h.getMemberRole(r.Context(), groupID, actorID)
-		if role != "OWNER" && role != "ADMIN" {
+		if !role.CanManage() {
 			httpx.WriteError(w, r, httpx.ErrForbidden)
 			return
 		}

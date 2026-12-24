@@ -32,18 +32,6 @@ func (h *Handler) ensureQueries() *db.Queries {
 	return nil
 }
 
-func (h *Handler) isMember(ctx context.Context, groupID, userID uuid.UUID) bool {
-	q := h.ensureQueries()
-	if q == nil {
-		return false
-	}
-	role, err := q.IsMember(ctx, db.IsMemberParams{GroupID: groupID, UserID: userID})
-	if err != nil {
-		return false
-	}
-	return role != ""
-}
-
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handler) http.Handler) {
 	mux.Handle("GET /api/v1/groups/{id}/recurring", authMw(http.HandlerFunc(h.List)))
 	mux.Handle("POST /api/v1/groups/{id}/recurring", authMw(http.HandlerFunc(h.Create)))

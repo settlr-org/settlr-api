@@ -54,9 +54,6 @@ JOIN users t ON t.id = st.to_user
 WHERE st.group_id = $1 AND st.deleted_at IS NULL
 ORDER BY st.settled_at;
 
--- name: CheckExportGroupMember :one
-SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member;
-
 -- name: GetExportGroupName :one
 SELECT name FROM groups WHERE id = $1;
 
