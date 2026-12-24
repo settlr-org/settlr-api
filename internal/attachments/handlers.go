@@ -1,7 +1,6 @@
 package attachments
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -217,13 +216,12 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrUnauthorized)
 		return
 	}
-	_, err = groups.RequireMembership(r.Context(), q, groupID, userID)
-	if err != nil && !errors.Is(err, groups.ErrNotMember) {
-		httpx.WriteError(w, r, err)
+	// A file in a group the caller cannot see is reported as absent, not forbidden.
+	if _, err := groups.RequireMembership(r.Context(), q, groupID, userID); err != nil {
+		httpx.WriteError(w, r, groups.NotMemberAs(err, httpx.ErrNotFound))
 		return
 	}
-	// A file in a group the caller cannot see is reported as absent, not forbidden.
-	if err != nil || fileURL != "/uploads/"+name {
+	if fileURL != "/uploads/"+name {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}

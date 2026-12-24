@@ -2,7 +2,6 @@ package settlements
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -41,6 +40,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handler) h
 	mux.Handle("DELETE /api/v1/settlements/{id}", authMw(http.HandlerFunc(h.DeleteSettlement)))
 	mux.Handle("PUT /api/v1/settlements/{id}/account", authMw(http.HandlerFunc(h.SetSettlementAccount)))
 }
+
+// errPartyNotMember is the validation error for a from_user/to_user outside the group.
+var errPartyNotMember = &httpx.AppError{Code: "VALIDATION_ERROR", Message: "both users must be group members", Status: http.StatusUnprocessableEntity}
 
 type createReq struct {
 	FromUser  string  `json:"from_user"`
@@ -92,11 +94,7 @@ func (h *Handler) CreateSettlement(w http.ResponseWriter, r *http.Request) {
 	// Both parties must be members
 	for _, party := range []uuid.UUID{from, to} {
 		if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, party); err != nil {
-			if !errors.Is(err, groups.ErrNotMember) {
-				httpx.WriteError(w, r, err)
-				return
-			}
-			httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "both users must be group members"}})
+			httpx.WriteError(w, r, groups.NotMemberAs(err, errPartyNotMember))
 			return
 		}
 	}
@@ -348,10 +346,7 @@ func (h *Handler) SetSettlementAccount(w http.ResponseWriter, r *http.Request) {
 	callerID, _ := uuid.Parse(uid)
 	// A settlement in a group the caller cannot see is reported as absent, not forbidden.
 	if _, err := groups.RequireMembership(r.Context(), h.Queries, st.GroupID, callerID); err != nil {
-		if errors.Is(err, groups.ErrNotMember) {
-			err = httpx.ErrNotFound
-		}
-		httpx.WriteError(w, r, err)
+		httpx.WriteError(w, r, groups.NotMemberAs(err, httpx.ErrNotFound))
 		return
 	}
 	if callerID != st.FromUser && callerID != st.ToUser {

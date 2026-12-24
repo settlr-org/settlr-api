@@ -52,3 +52,14 @@ func RequireMembership(ctx context.Context, q MembershipStore, groupID, userID u
 	}
 	return Role(role), nil
 }
+
+// NotMemberAs maps ErrNotMember to the error a call site reports it as, for
+// instance httpx.ErrNotFound when a resource in a hidden group should look
+// absent, or a 422 when the non-member is a request field rather than the
+// caller. Any other error (a store failure) passes through unchanged.
+func NotMemberAs(err, as error) error {
+	if errors.Is(err, ErrNotMember) {
+		return as
+	}
+	return err
+}

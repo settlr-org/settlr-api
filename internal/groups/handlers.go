@@ -159,7 +159,7 @@ func (h *Handler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if err = qtx.CreateGroupMember(r.Context(), db.CreateGroupMemberParams{GroupID: groupID, UserID: userID, Role: "OWNER"}); err != nil {
+	if err = qtx.CreateGroupMember(r.Context(), db.CreateGroupMemberParams{GroupID: groupID, UserID: userID, Role: string(RoleOwner)}); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -443,9 +443,9 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 403, map[string]any{"error": map[string]string{"code": "FORBIDDEN", "message": "only friends can be added to a group"}})
 		return
 	}
-	newRole := "MEMBER"
+	newRole := string(RoleMember)
 	if req.Role != nil {
-		if *req.Role != "ADMIN" && *req.Role != "MEMBER" {
+		if role := Role(*req.Role); role != RoleAdmin && role != RoleMember {
 			httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "role must be ADMIN or MEMBER"}})
 			return
 		}
@@ -524,7 +524,7 @@ func (h *Handler) UpdateMemberRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 400, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": err.Error()}})
 		return
 	}
-	if req.Role != "ADMIN" && req.Role != "MEMBER" && req.Role != "OWNER" {
+	if role := Role(req.Role); role != RoleAdmin && role != RoleMember && role != RoleOwner {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid role"}})
 		return
 	}

@@ -2,7 +2,6 @@ package expenses
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -156,6 +155,12 @@ func (h *Handler) payerAccount(w http.ResponseWriter, r *http.Request, req *crea
 	return pgtype.UUID{Bytes: accountID, Valid: true}, true
 }
 
+// Validation errors for members named in the request body rather than the caller.
+var (
+	errPayerNotMember       = &httpx.AppError{Code: "VALIDATION_ERROR", Message: "payer must be a group member", Status: http.StatusUnprocessableEntity}
+	errParticipantNotMember = &httpx.AppError{Code: "VALIDATION_ERROR", Message: "all participants must be group members", Status: http.StatusUnprocessableEntity}
+)
+
 // requireAllMembers fails with the first participant who is not a member of the group.
 func (h *Handler) requireAllMembers(ctx context.Context, groupID uuid.UUID, userIDs []uuid.UUID) error {
 	for _, id := range userIDs {
@@ -231,11 +236,7 @@ func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, paidBy); err != nil {
-		if !errors.Is(err, groups.ErrNotMember) {
-			httpx.WriteError(w, r, err)
-			return
-		}
-		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "payer must be a group member"}})
+		httpx.WriteError(w, r, groups.NotMemberAs(err, errPayerNotMember))
 		return
 	}
 	if len(req.Splits) == 0 {
@@ -262,11 +263,7 @@ func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		participantIDs[i] = id
 	}
 	if err := h.requireAllMembers(r.Context(), groupID, participantIDs); err != nil {
-		if !errors.Is(err, groups.ErrNotMember) {
-			httpx.WriteError(w, r, err)
-			return
-		}
-		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "all participants must be group members"}})
+		httpx.WriteError(w, r, groups.NotMemberAs(err, errParticipantNotMember))
 		return
 	}
 
@@ -923,11 +920,7 @@ func (h *Handler) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, paidBy); err != nil {
-		if !errors.Is(err, groups.ErrNotMember) {
-			httpx.WriteError(w, r, err)
-			return
-		}
-		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "payer must be a group member"}})
+		httpx.WriteError(w, r, groups.NotMemberAs(err, errPayerNotMember))
 		return
 	}
 	// Only the creator, the payer, or group OWNER/ADMIN may edit
@@ -959,11 +952,7 @@ func (h *Handler) UpdateExpense(w http.ResponseWriter, r *http.Request) {
 		participantIDs[i] = id
 	}
 	if err := h.requireAllMembers(r.Context(), groupID, participantIDs); err != nil {
-		if !errors.Is(err, groups.ErrNotMember) {
-			httpx.WriteError(w, r, err)
-			return
-		}
-		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "all participants must be group members"}})
+		httpx.WriteError(w, r, groups.NotMemberAs(err, errParticipantNotMember))
 		return
 	}
 	// Sorted indices for deterministic apportionment
