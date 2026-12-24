@@ -473,7 +473,7 @@
    "path": "/api/v1/transactions/{{t2.id}}",
    "body": {
     "occurred_at": null,
-    "due_at": "2026-12-01"
+    "due_at": "2099-12-01"
    }
   },
   {

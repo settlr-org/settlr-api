@@ -55,7 +55,7 @@ func TestIntegration_NotificationsAreSpecific(t *testing.T) {
 		"description": "Boat ride", "amount": 12345, "paid_by": alice.id.String(), "split_mode": "EQUAL", "expense_date": "2026-05-10",
 		"splits": []map[string]string{{"user_id": alice.id.String()}, {"user_id": bob.id.String()}}})
 	n = e.notifications(bob.id.String(), "EXPENSE_ADDED")
-	if len(n) != 1 || n[0]["title"] != "New expense in Trip to Pokhara" || !strings.Contains(str(n[0]["body"]), `Alice "Al" Smith added "Boat ride" (123.45 USD)`) {
+	if len(n) != 1 || n[0]["title"] != "New expense in Trip to Pokhara" || !strings.Contains(str(n[0]["body"]), `Alice "Al" Smith added "Boat ride" (USD 123.45)`) {
 		t.Fatalf("expense notification: %v", n)
 	}
 	if d := n[0]["data"].(map[string]any); str(d["description"]) != "Boat ride" || num(d["amount"]) != 12345 || str(d["added_by_name"]) == "" || str(d["group_name"]) != "Trip to Pokhara" || d["expense_id"] == nil {
@@ -67,7 +67,7 @@ func TestIntegration_NotificationsAreSpecific(t *testing.T) {
 
 	e.must(201, "POST", "/api/v1/groups/"+gid+"/settlements", bob, map[string]any{"from_user": bob.id.String(), "to_user": alice.id.String(), "amount": 500})
 	n = e.notifications(alice.id.String(), "SETTLEMENT_RECORDED")
-	if len(n) != 1 || n[0]["title"] != "Settlement recorded in Trip to Pokhara" || n[0]["body"] != "Bob paid Alice \"Al\" Smith 5.00 USD" {
+	if len(n) != 1 || n[0]["title"] != "Settlement recorded in Trip to Pokhara" || n[0]["body"] != "Bob paid Alice \"Al\" Smith USD 5.00" {
 		t.Fatalf("settlement notification: %v", n)
 	}
 	if d := n[0]["data"].(map[string]any); str(d["payer_name"]) != "Bob" || num(d["amount"]) != 500 || str(d["currency"]) != "USD" || str(d["group_id"]) != gid {

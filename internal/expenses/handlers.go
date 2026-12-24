@@ -521,7 +521,7 @@ func (h *Handler) CreateExpense(w http.ResponseWriter, r *http.Request) {
 		_ = h.Queries.CreateNotificationExpenseAdded(r.Context(), db.CreateNotificationExpenseAddedParams{
 			UserID: nid,
 			Title:  "New expense in " + groupName,
-			Body:   fmt.Sprintf("%s added \"%s\" (%d.%02d %s)", adderName, req.Description, req.Amount/100, req.Amount%100, currency),
+			Body:   fmt.Sprintf("%s added \"%s\" (%s)", adderName, req.Description, httpx.MoneyText(req.Amount, currency)),
 			Data: httpx.Payload(map[string]any{"group_id": groupID, "expense_id": expenseID, "group_name": groupName,
 				"description": req.Description, "amount": req.Amount, "currency": currency, "added_by_name": adderName}),
 		})
