@@ -58,23 +58,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handler) h
 	mux.Handle("POST /api/v1/invites/id/{id}/decline", authMw(http.HandlerFunc(h.DeclineInviteByID)))
 }
 
-func (h *Handler) mustBeMember(r *http.Request, groupID uuid.UUID) (userID uuid.UUID, role string, ok bool) {
-	uid, _ := httpx.GetUserID(r.Context())
-	userID, _ = uuid.Parse(uid)
-	// Prefer sqlc-generated IsMember when Queries is wired (type-safe, tested via sqlc vet).
-	// This replaces the raw Pool.QueryRow call used in 30+ places across the codebase.
-	// See internal/db/queries/groups.sql: IsMember / GetMemberRole.
-	if h.queries() != nil {
-		var err error
-		role, err = h.queries().IsMember(r.Context(), db.IsMemberParams{GroupID: groupID, UserID: userID})
-		if err != nil {
-			return uuid.Nil, "", false
-		}
-		return userID, role, true
-	}
-	return uuid.Nil, "", false
-}
-
 func parseGroupID(r *http.Request) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	return id, err == nil
@@ -176,7 +159,7 @@ func (h *Handler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if err = qtx.CreateGroupMember(r.Context(), db.CreateGroupMemberParams{GroupID: groupID, UserID: userID, Role: "OWNER"}); err != nil {
+	if err = qtx.CreateGroupMember(r.Context(), db.CreateGroupMemberParams{GroupID: groupID, UserID: userID, Role: string(RoleOwner)}); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -197,8 +180,10 @@ func (h *Handler) GetGroup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if _, _, ok := h.mustBeMember(r, groupID); !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := RequireMembership(r.Context(), h.queries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	group, err := h.queries().GetGroup(r.Context(), groupID)
@@ -229,12 +214,14 @@ func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	_, role, ok := h.mustBeMember(r, groupID)
-	if !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	role, err := RequireMembership(r.Context(), h.queries(), groupID, userID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
-	if role != "OWNER" && role != "ADMIN" {
+	if !role.CanManage() {
 		httpx.WriteError(w, r, httpx.ErrForbidden)
 		return
 	}
@@ -322,12 +309,14 @@ func (h *Handler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	_, role, ok := h.mustBeMember(r, groupID)
-	if !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	role, err := RequireMembership(r.Context(), h.queries(), groupID, userID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
-	if role != "OWNER" {
+	if role != RoleOwner {
 		httpx.WriteError(w, r, httpx.ErrForbidden)
 		return
 	}
@@ -365,12 +354,14 @@ func (h *Handler) ArchiveGroup(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	_, role, ok := h.mustBeMember(r, groupID)
-	if !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	role, err := RequireMembership(r.Context(), h.queries(), groupID, userID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
-	if role != "OWNER" && role != "ADMIN" {
+	if !role.CanManage() {
 		httpx.WriteError(w, r, httpx.ErrForbidden)
 		return
 	}
@@ -387,8 +378,10 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if _, _, ok := h.mustBeMember(r, groupID); !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := RequireMembership(r.Context(), h.queries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	rows, err := h.queries().ListGroupMembers(r.Context(), groupID)
@@ -417,12 +410,14 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	_, role, ok := h.mustBeMember(r, groupID)
-	if !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	role, err := RequireMembership(r.Context(), h.queries(), groupID, userID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
-	if role != "OWNER" && role != "ADMIN" {
+	if !role.CanManage() {
 		httpx.WriteError(w, r, httpx.ErrForbidden)
 		return
 	}
@@ -442,15 +437,15 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetID = id
-	viewerID, _, _ := h.mustBeMember(r, groupID)
+	viewerID := userID
 	isFriend, err := h.queries().CheckFriendship(r.Context(), db.CheckFriendshipParams{Column1: pgtype.UUID{Bytes: viewerID, Valid: true}, Column2: pgtype.UUID{Bytes: targetID, Valid: true}})
 	if err != nil || !isFriend {
 		httpx.WriteJSON(w, 403, map[string]any{"error": map[string]string{"code": "FORBIDDEN", "message": "only friends can be added to a group"}})
 		return
 	}
-	newRole := "MEMBER"
+	newRole := string(RoleMember)
 	if req.Role != nil {
-		if *req.Role != "ADMIN" && *req.Role != "MEMBER" {
+		if role := Role(*req.Role); role != RoleAdmin && role != RoleMember {
 			httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "role must be ADMIN or MEMBER"}})
 			return
 		}
@@ -469,9 +464,7 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	uid, _ := httpx.GetUserID(r.Context())
-	actorID, _ := uuid.Parse(uid)
-	_ = h.queries().InsertActivityEvent(r.Context(), db.InsertActivityEventParams{GroupID: groupID, ActorID: actorID, Type: "MEMBER_ADDED", EntityType: "user", EntityID: targetID, Payload: json.RawMessage(`{}`)})
+	_ = h.queries().InsertActivityEvent(r.Context(), db.InsertActivityEventParams{GroupID: groupID, ActorID: userID, Type: "MEMBER_ADDED", EntityType: "user", EntityID: targetID, Payload: json.RawMessage(`{}`)})
 	httpx.WriteJSON(w, 201, map[string]any{"message": "member added", "user_id": targetID, "role": newRole})
 }
 
@@ -481,12 +474,14 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	_, role, ok := h.mustBeMember(r, groupID)
-	if !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	role, err := RequireMembership(r.Context(), h.queries(), groupID, userID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
-	if role != "OWNER" && role != "ADMIN" {
+	if !role.CanManage() {
 		httpx.WriteError(w, r, httpx.ErrForbidden)
 		return
 	}
@@ -496,9 +491,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.queries().RemoveGroupMember(r.Context(), db.RemoveGroupMemberParams{GroupID: groupID, UserID: targetID})
-	uid, _ := httpx.GetUserID(r.Context())
-	actorID, _ := uuid.Parse(uid)
-	_ = h.queries().InsertActivityEvent(r.Context(), db.InsertActivityEventParams{GroupID: groupID, ActorID: actorID, Type: "MEMBER_REMOVED", EntityType: "user", EntityID: targetID, Payload: json.RawMessage(`{}`)})
+	_ = h.queries().InsertActivityEvent(r.Context(), db.InsertActivityEventParams{GroupID: groupID, ActorID: userID, Type: "MEMBER_REMOVED", EntityType: "user", EntityID: targetID, Payload: json.RawMessage(`{}`)})
 	httpx.WriteJSON(w, 200, map[string]any{"message": "member removed"})
 }
 
@@ -508,12 +501,14 @@ func (h *Handler) UpdateMemberRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	_, role, ok := h.mustBeMember(r, groupID)
-	if !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	role, err := RequireMembership(r.Context(), h.queries(), groupID, userID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
-	if role != "OWNER" {
+	if role != RoleOwner {
 		httpx.WriteError(w, r, httpx.ErrForbidden)
 		return
 	}
@@ -529,7 +524,7 @@ func (h *Handler) UpdateMemberRole(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 400, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": err.Error()}})
 		return
 	}
-	if req.Role != "ADMIN" && req.Role != "MEMBER" && req.Role != "OWNER" {
+	if role := Role(req.Role); role != RoleAdmin && role != RoleMember && role != RoleOwner {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid role"}})
 		return
 	}
@@ -557,8 +552,8 @@ func (h *Handler) LeaveGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, _ := httpx.GetUserID(r.Context())
 	userID, _ := uuid.Parse(uid)
-	if _, _, ok := h.mustBeMember(r, groupID); !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	if _, err := RequireMembership(r.Context(), h.queries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	_ = h.queries().LeaveGroup(r.Context(), db.LeaveGroupParams{GroupID: groupID, UserID: userID})
@@ -572,8 +567,10 @@ func (h *Handler) Activity(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if _, _, ok := h.mustBeMember(r, groupID); !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := RequireMembership(r.Context(), h.queries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	q := r.URL.Query()
@@ -631,8 +628,10 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if _, _, ok := h.mustBeMember(r, groupID); !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := RequireMembership(r.Context(), h.queries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	// Any member may invite (Splitwise behavior)
@@ -648,8 +647,7 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid user_id"}})
 		return
 	}
-	uid, _ := httpx.GetUserID(r.Context())
-	invitedBy, _ := uuid.Parse(uid)
+	invitedBy := userID
 	email, err := h.queries().GetUserEmail(r.Context(), friendID)
 	if err != nil {
 		httpx.WriteJSON(w, 403, map[string]any{"error": map[string]string{"code": "FORBIDDEN", "message": "only friends can be invited to a group"}})
@@ -708,8 +706,10 @@ func (h *Handler) ListInvites(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if _, _, ok := h.mustBeMember(r, groupID); !ok {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := RequireMembership(r.Context(), h.queries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	rows, err := h.queries().ListGroupInvites(r.Context(), groupID)

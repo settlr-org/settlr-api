@@ -12,27 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const checkSettlementIsGroupMember = `-- name: CheckSettlementIsGroupMember :one
-
-SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member
-`
-
-type CheckSettlementIsGroupMemberParams struct {
-	GroupID uuid.UUID `json:"group_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-// Settlements domain queries for sqlc with pgx/v5.
-// These replace manual Pool.Query/Exec calls in internal/settlements/handlers.go
-// Handler usage: Handler{Pool *pgxpool.Pool, Queries *db.Queries} where Queries wraps the pool.
-// Transaction usage: qtx := h.Queries.WithTx(tx)
-func (q *Queries) CheckSettlementIsGroupMember(ctx context.Context, arg CheckSettlementIsGroupMemberParams) (bool, error) {
-	row := q.db.QueryRow(ctx, checkSettlementIsGroupMember, arg.GroupID, arg.UserID)
-	var is_member bool
-	err := row.Scan(&is_member)
-	return is_member, err
-}
-
 const createSettlement = `-- name: CreateSettlement :exec
 INSERT INTO settlements (id, group_id, from_user, to_user, amount, currency, note, settled_at, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -135,9 +114,14 @@ func (q *Queries) GetSettlementForUpdate(ctx context.Context, id uuid.UUID) (Get
 }
 
 const getSettlementGroupCurrency = `-- name: GetSettlementGroupCurrency :one
+
 SELECT currency FROM groups WHERE id = $1
 `
 
+// Settlements domain queries for sqlc with pgx/v5.
+// These replace manual Pool.Query/Exec calls in internal/settlements/handlers.go
+// Handler usage: Handler{Pool *pgxpool.Pool, Queries *db.Queries} where Queries wraps the pool.
+// Transaction usage: qtx := h.Queries.WithTx(tx)
 func (q *Queries) GetSettlementGroupCurrency(ctx context.Context, id uuid.UUID) (string, error) {
 	row := q.db.QueryRow(ctx, getSettlementGroupCurrency, id)
 	var currency string

@@ -482,22 +482,6 @@ func (q *Queries) GetInviteToken(ctx context.Context, id uuid.UUID) (pgtype.Text
 	return invite_token, err
 }
 
-const getMemberRole = `-- name: GetMemberRole :one
-SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2
-`
-
-type GetMemberRoleParams struct {
-	GroupID uuid.UUID `json:"group_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-func (q *Queries) GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error) {
-	row := q.db.QueryRow(ctx, getMemberRole, arg.GroupID, arg.UserID)
-	var role string
-	err := row.Scan(&role)
-	return role, err
-}
-
 const getUserEmail = `-- name: GetUserEmail :one
 SELECT lower(email) FROM users WHERE id = $1
 `

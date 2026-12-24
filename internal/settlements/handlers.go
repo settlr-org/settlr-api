@@ -15,6 +15,7 @@ import (
 
 	"github.com/settlr-org/settlr-api/internal/auth"
 	db "github.com/settlr-org/settlr-api/internal/db"
+	"github.com/settlr-org/settlr-api/internal/groups"
 	"github.com/settlr-org/settlr-api/internal/httpx"
 )
 
@@ -40,44 +41,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handler) h
 	mux.Handle("PUT /api/v1/settlements/{id}/account", authMw(http.HandlerFunc(h.SetSettlementAccount)))
 }
 
-func (h *Handler) isMember(ctx context.Context, groupID, userID uuid.UUID) bool {
-	ok, err := h.Queries.CheckSettlementIsGroupMember(ctx, db.CheckSettlementIsGroupMemberParams{
-		GroupID: groupID,
-		UserID:  userID,
-	})
-	if err == nil {
-		return ok
-	}
-	return false
-}
-
-func (h *Handler) mustBeMember(r *http.Request, groupID uuid.UUID) bool {
-	h.ensureQueries()
-	uid, _ := httpx.GetUserID(r.Context())
-	userID, _ := uuid.Parse(uid)
-	if h.Queries != nil {
-		return h.isMember(r.Context(), groupID, userID)
-	}
-	// Fallback should not happen after sqlc migration; use sqlc via pool if needed.
-	if h.Pool != nil {
-		q := db.New(h.Pool)
-		ok, _ := q.CheckSettlementIsGroupMember(r.Context(), db.CheckSettlementIsGroupMemberParams{GroupID: groupID, UserID: userID})
-		return ok
-	}
-	return false
-}
-
-// mustBeMember legacy helper kept for compatibility; now uses sqlc instead of manual Pool query.
-func mustBeMember(pool *pgxpool.Pool, r *http.Request, groupID uuid.UUID) bool {
-	if pool == nil {
-		return false
-	}
-	q := db.New(pool)
-	uid, _ := httpx.GetUserID(r.Context())
-	userID, _ := uuid.Parse(uid)
-	ok, _ := q.CheckSettlementIsGroupMember(r.Context(), db.CheckSettlementIsGroupMemberParams{GroupID: groupID, UserID: userID})
-	return ok
-}
+// errPartyNotMember is the validation error for a from_user/to_user outside the group.
+var errPartyNotMember = &httpx.AppError{Code: "VALIDATION_ERROR", Message: "both users must be group members", Status: http.StatusUnprocessableEntity}
 
 type createReq struct {
 	FromUser  string  `json:"from_user"`
@@ -97,8 +62,10 @@ func (h *Handler) CreateSettlement(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if !h.mustBeMember(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	var req createReq
@@ -124,12 +91,12 @@ func (h *Handler) CreateSettlement(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "amount must be > 0"}})
 		return
 	}
-	// Both must be members
-	fOk := h.isMember(r.Context(), groupID, from)
-	tOk := h.isMember(r.Context(), groupID, to)
-	if !fOk || !tOk {
-		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "both users must be group members"}})
-		return
+	// Both parties must be members
+	for _, party := range []uuid.UUID{from, to} {
+		if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, party); err != nil {
+			httpx.WriteError(w, r, groups.NotMemberAs(err, errPartyNotMember))
+			return
+		}
 	}
 	currency := "NPR"
 	if req.Currency != nil {
@@ -155,8 +122,7 @@ func (h *Handler) CreateSettlement(w http.ResponseWriter, r *http.Request) {
 			settledAt = t
 		}
 	}
-	uid, _ := httpx.GetUserID(r.Context())
-	createdBy, _ := uuid.Parse(uid)
+	createdBy := userID
 	var fromAccount pgtype.UUID
 	if req.FromAccountID != nil {
 		if createdBy != from {
@@ -233,16 +199,17 @@ func (h *Handler) ListSettlements(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, 422, map[string]any{"error": map[string]string{"code": "VALIDATION_ERROR", "message": "invalid group id"}})
 		return
 	}
-	if !h.mustBeMember(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	limit := 30
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 100 {
 		limit = v
 	}
-	uid, _ := httpx.GetUserID(r.Context())
-	callerID, _ := uuid.Parse(uid)
+	callerID := userID
 	rows, err := h.Queries.ListSettlements(r.Context(), db.ListSettlementsParams{
 		UserID:  pgtype.UUID{Bytes: callerID, Valid: true},
 		GroupID: groupID,
@@ -284,8 +251,10 @@ func (h *Handler) UpdateSettlement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groupID := row.GroupID
-	if !h.mustBeMember(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	var req struct {
@@ -331,8 +300,10 @@ func (h *Handler) DeleteSettlement(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if !h.mustBeMember(r, groupID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	uid, _ := httpx.GetUserID(r.Context())
+	userID, _ := uuid.Parse(uid)
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	_ = h.Queries.SoftDeleteSettlement(r.Context(), id)
@@ -371,12 +342,13 @@ func (h *Handler) SetSettlementAccount(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if !h.mustBeMember(r, st.GroupID) {
-		httpx.WriteError(w, r, httpx.ErrNotFound)
-		return
-	}
 	uid, _ := httpx.GetUserID(r.Context())
 	callerID, _ := uuid.Parse(uid)
+	// A settlement in a group the caller cannot see is reported as absent, not forbidden.
+	if _, err := groups.RequireMembership(r.Context(), h.Queries, st.GroupID, callerID); err != nil {
+		httpx.WriteError(w, r, groups.NotMemberAs(err, httpx.ErrNotFound))
+		return
+	}
 	if callerID != st.FromUser && callerID != st.ToUser {
 		httpx.WriteJSON(w, 403, map[string]any{"error": map[string]string{"code": "FORBIDDEN", "message": "only the payer or the receiver can link an account"}})
 		return

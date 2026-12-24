@@ -12,22 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const checkExportGroupMember = `-- name: CheckExportGroupMember :one
-SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member
-`
-
-type CheckExportGroupMemberParams struct {
-	GroupID uuid.UUID `json:"group_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-func (q *Queries) CheckExportGroupMember(ctx context.Context, arg CheckExportGroupMemberParams) (bool, error) {
-	row := q.db.QueryRow(ctx, checkExportGroupMember, arg.GroupID, arg.UserID)
-	var is_member bool
-	err := row.Scan(&is_member)
-	return is_member, err
-}
-
 const exportAccounts = `-- name: ExportAccounts :many
 SELECT id, user_id, name, currency, color, icon, include_in_balance, is_default, sort_order, archived_at, created_at, updated_at, deleted_at FROM accounts WHERE user_id = $1 AND deleted_at IS NULL ORDER BY sort_order, created_at, id
 `

@@ -3,9 +3,6 @@
 -- Handler usage: Handler{Pool *pgxpool.Pool, Queries *db.Queries} where Queries wraps the pool.
 -- Transaction usage: qtx := h.Queries.WithTx(tx)
 
--- name: CheckSettlementIsGroupMember :one
-SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member;
-
 -- name: GetSettlementGroupCurrency :one
 SELECT currency FROM groups WHERE id = $1;
 

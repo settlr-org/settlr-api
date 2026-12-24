@@ -12,22 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const checkIsGroupMember = `-- name: CheckIsGroupMember :one
-SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member
-`
-
-type CheckIsGroupMemberParams struct {
-	GroupID uuid.UUID `json:"group_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-func (q *Queries) CheckIsGroupMember(ctx context.Context, arg CheckIsGroupMemberParams) (bool, error) {
-	row := q.db.QueryRow(ctx, checkIsGroupMember, arg.GroupID, arg.UserID)
-	var is_member bool
-	err := row.Scan(&is_member)
-	return is_member, err
-}
-
 const countExpensesByGroup = `-- name: CountExpensesByGroup :one
 SELECT COUNT(*) FROM expenses WHERE group_id = $1 AND deleted_at IS NULL
 `
@@ -232,22 +216,6 @@ func (q *Queries) GetExpenseForUpdate(ctx context.Context, id uuid.UUID) (GetExp
 	return i, err
 }
 
-const getExpenseMemberRole = `-- name: GetExpenseMemberRole :one
-SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2
-`
-
-type GetExpenseMemberRoleParams struct {
-	GroupID uuid.UUID `json:"group_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-func (q *Queries) GetExpenseMemberRole(ctx context.Context, arg GetExpenseMemberRoleParams) (string, error) {
-	row := q.db.QueryRow(ctx, getExpenseMemberRole, arg.GroupID, arg.UserID)
-	var role string
-	err := row.Scan(&role)
-	return role, err
-}
-
 const getGroupCurrency = `-- name: GetGroupCurrency :one
 
 SELECT currency FROM groups WHERE id = $1
@@ -347,22 +315,6 @@ func (q *Queries) InsertExpenseSplit(ctx context.Context, arg InsertExpenseSplit
 		arg.Shares,
 	)
 	return err
-}
-
-const isExpenseMember = `-- name: IsExpenseMember :one
-SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member
-`
-
-type IsExpenseMemberParams struct {
-	GroupID uuid.UUID `json:"group_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-func (q *Queries) IsExpenseMember(ctx context.Context, arg IsExpenseMemberParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isExpenseMember, arg.GroupID, arg.UserID)
-	var is_member bool
-	err := row.Scan(&is_member)
-	return is_member, err
 }
 
 const listExpenseSplits = `-- name: ListExpenseSplits :many

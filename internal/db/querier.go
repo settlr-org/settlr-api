@@ -41,19 +41,11 @@ type Querier interface {
 	// ---------------------------------------------------------------- categories & tags
 	CategoryVisible(ctx context.Context, arg CategoryVisibleParams) (bool, error)
 	CheckAlreadyMember(ctx context.Context, arg CheckAlreadyMemberParams) (bool, error)
-	CheckAttachmentGroupMember(ctx context.Context, arg CheckAttachmentGroupMemberParams) (bool, error)
-	CheckExportGroupMember(ctx context.Context, arg CheckExportGroupMemberParams) (bool, error)
 	CheckFriendship(ctx context.Context, arg CheckFriendshipParams) (bool, error)
 	CheckFriendshipAccepted(ctx context.Context, arg CheckFriendshipAcceptedParams) (bool, error)
 	CheckGroupMemberEmail(ctx context.Context, arg CheckGroupMemberEmailParams) (bool, error)
-	CheckIsGroupMember(ctx context.Context, arg CheckIsGroupMemberParams) (bool, error)
 	CheckNotificationExists(ctx context.Context, arg CheckNotificationExistsParams) (bool, error)
 	CheckRecurringGroupMember(ctx context.Context, arg CheckRecurringGroupMemberParams) (bool, error)
-	// Settlements domain queries for sqlc with pgx/v5.
-	// These replace manual Pool.Query/Exec calls in internal/settlements/handlers.go
-	// Handler usage: Handler{Pool *pgxpool.Pool, Queries *db.Queries} where Queries wraps the pool.
-	// Transaction usage: qtx := h.Queries.WithTx(tx)
-	CheckSettlementIsGroupMember(ctx context.Context, arg CheckSettlementIsGroupMemberParams) (bool, error)
 	CheckUserExistsNotAnonymous(ctx context.Context, id uuid.UUID) (bool, error)
 	// Claims one due schedule and moves it past now() in a single step: run_at is the latest
 	// occurrence <= now() (the instance to create); missed earlier periods are skipped rather
@@ -219,7 +211,6 @@ type Querier interface {
 	// These replace manual Pool.Query/Exec calls in internal/comments/handlers.go
 	// Handler usage: Handler{Pool *pgxpool.Pool, Queries *db.Queries} where Queries wraps the pool.
 	GetExpenseGroupIDForComments(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
-	GetExpenseMemberRole(ctx context.Context, arg GetExpenseMemberRoleParams) (string, error)
 	GetExpensePayerAccount(ctx context.Context, id uuid.UUID) (GetExpensePayerAccountRow, error)
 	GetExportGroupName(ctx context.Context, id uuid.UUID) (string, error)
 	GetFirstAccountByCurrency(ctx context.Context, arg GetFirstAccountByCurrencyParams) (Account, error)
@@ -261,7 +252,6 @@ type Querier interface {
 	// The transaction booking the loan itself (not one of its records).
 	GetLoanTransaction(ctx context.Context, loanID pgtype.UUID) (Transaction, error)
 	GetMe(ctx context.Context, id uuid.UUID) (GetMeRow, error)
-	GetMemberRole(ctx context.Context, arg GetMemberRoleParams) (string, error)
 	GetMyGroupBalances(ctx context.Context, userID uuid.UUID) ([]GetMyGroupBalancesRow, error)
 	// Notifications domain queries for sqlc with pgx/v5.
 	// These replace manual Pool.Query/Exec calls in internal/notifications/handlers.go
@@ -284,6 +274,10 @@ type Querier interface {
 	GetSettlementAccount(ctx context.Context, arg GetSettlementAccountParams) (pgtype.UUID, error)
 	GetSettlementForDelete(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetSettlementForUpdate(ctx context.Context, id uuid.UUID) (GetSettlementForUpdateRow, error)
+	// Settlements domain queries for sqlc with pgx/v5.
+	// These replace manual Pool.Query/Exec calls in internal/settlements/handlers.go
+	// Handler usage: Handler{Pool *pgxpool.Pool, Queries *db.Queries} where Queries wraps the pool.
+	// Transaction usage: qtx := h.Queries.WithTx(tx)
 	GetSettlementGroupCurrency(ctx context.Context, id uuid.UUID) (string, error)
 	GetSettlementParties(ctx context.Context, id uuid.UUID) (GetSettlementPartiesRow, error)
 	GetStatsByCategory(ctx context.Context, groupID uuid.UUID) ([]GetStatsByCategoryRow, error)
@@ -334,7 +328,6 @@ type Querier interface {
 	InsertExpenseActivityUpdated(ctx context.Context, arg InsertExpenseActivityUpdatedParams) error
 	InsertExpenseSplit(ctx context.Context, arg InsertExpenseSplitParams) error
 	InsertSyncKey(ctx context.Context, arg InsertSyncKeyParams) (int64, error)
-	IsExpenseMember(ctx context.Context, arg IsExpenseMemberParams) (bool, error)
 	IsGroupInviteCurrent(ctx context.Context, id uuid.UUID) (bool, error)
 	// Groups domain queries for sqlc with pgx/v5.
 	// These replace manual Pool.Query/Exec calls in internal/groups/handlers.go

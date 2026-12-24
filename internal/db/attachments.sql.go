@@ -12,22 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const checkAttachmentGroupMember = `-- name: CheckAttachmentGroupMember :one
-SELECT EXISTS (SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2) AS is_member
-`
-
-type CheckAttachmentGroupMemberParams struct {
-	GroupID uuid.UUID `json:"group_id"`
-	UserID  uuid.UUID `json:"user_id"`
-}
-
-func (q *Queries) CheckAttachmentGroupMember(ctx context.Context, arg CheckAttachmentGroupMemberParams) (bool, error) {
-	row := q.db.QueryRow(ctx, checkAttachmentGroupMember, arg.GroupID, arg.UserID)
-	var is_member bool
-	err := row.Scan(&is_member)
-	return is_member, err
-}
-
 const createAttachment = `-- name: CreateAttachment :exec
 INSERT INTO expense_attachments (id, expense_id, user_id, file_url, file_name, mime_type, size_bytes)
 VALUES ($1, $2, $3, $4, $5, $6, $7)

@@ -1,7 +1,6 @@
 package attachments
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	db "github.com/settlr-org/settlr-api/internal/db"
+	"github.com/settlr-org/settlr-api/internal/groups"
 	"github.com/settlr-org/settlr-api/internal/httpx"
 )
 
@@ -30,17 +30,6 @@ func (h *Handler) ensureQueries() *db.Queries {
 		return db.New(h.Pool)
 	}
 	return nil
-}
-
-func (h *Handler) isMember(ctx context.Context, groupID, userID uuid.UUID) bool {
-	q := h.ensureQueries()
-	if ok, err := q.IsMember(ctx, db.IsMemberParams{GroupID: groupID, UserID: userID}); err == nil && ok != "" {
-		return true
-	}
-	if ok, err := q.CheckAttachmentGroupMember(ctx, db.CheckAttachmentGroupMemberParams{GroupID: groupID, UserID: userID}); err == nil {
-		return ok
-	}
-	return false
 }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handler) http.Handler) {
@@ -68,8 +57,8 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, _ := httpx.GetUserID(r.Context())
 	userID, _ := uuid.Parse(uid)
-	if !h.isMember(r.Context(), groupID, userID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	if _, err := groups.RequireMembership(r.Context(), h.ensureQueries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	rows, qerr := q.ListAttachments(r.Context(), expenseID)
@@ -105,8 +94,8 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, _ := httpx.GetUserID(r.Context())
 	userID, _ := uuid.Parse(uid)
-	if !h.isMember(r.Context(), groupID, userID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	if _, err := groups.RequireMembership(r.Context(), h.ensureQueries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 5<<20) // 5MB
@@ -227,8 +216,12 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrUnauthorized)
 		return
 	}
-	member, _ := q.CheckAttachmentGroupMember(r.Context(), db.CheckAttachmentGroupMemberParams{GroupID: groupID, UserID: userID})
-	if !member || fileURL != "/uploads/"+name {
+	// A file in a group the caller cannot see is reported as absent, not forbidden.
+	if _, err := groups.RequireMembership(r.Context(), q, groupID, userID); err != nil {
+		httpx.WriteError(w, r, groups.NotMemberAs(err, httpx.ErrNotFound))
+		return
+	}
+	if fileURL != "/uploads/"+name {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	db "github.com/settlr-org/settlr-api/internal/db"
+	"github.com/settlr-org/settlr-api/internal/groups"
 	"github.com/settlr-org/settlr-api/internal/httpx"
 )
 
@@ -42,9 +43,8 @@ func (h *Handler) GetGroupStats(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
 		return
 	}
-	role, err := q.IsMember(r.Context(), db.IsMemberParams{GroupID: groupID, UserID: userID})
-	if err != nil || role == "" {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	if _, err := groups.RequireMembership(r.Context(), q, groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 

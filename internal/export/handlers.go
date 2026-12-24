@@ -1,7 +1,6 @@
 package export
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	db "github.com/settlr-org/settlr-api/internal/db"
+	"github.com/settlr-org/settlr-api/internal/groups"
 	"github.com/settlr-org/settlr-api/internal/httpx"
 )
 
@@ -27,18 +27,6 @@ func (h *Handler) ensureQueries() *db.Queries {
 		return db.New(h.Pool)
 	}
 	return nil
-}
-
-func (h *Handler) isMember(ctx context.Context, groupID, userID uuid.UUID) bool {
-	q := h.ensureQueries()
-	if q == nil {
-		return false
-	}
-	ok, err := q.CheckExportGroupMember(ctx, db.CheckExportGroupMemberParams{GroupID: groupID, UserID: userID})
-	if err != nil {
-		return false
-	}
-	return ok
 }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, authMw func(http.Handler) http.Handler) {
@@ -118,8 +106,8 @@ func (h *Handler) GroupJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, _ := httpx.GetUserID(r.Context())
 	userID, _ := uuid.Parse(uid)
-	if !h.isMember(r.Context(), groupID, userID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	if _, err := groups.RequireMembership(r.Context(), h.ensureQueries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -160,8 +148,8 @@ func (h *Handler) GroupCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, _ := httpx.GetUserID(r.Context())
 	userID, _ := uuid.Parse(uid)
-	if !h.isMember(r.Context(), groupID, userID) {
-		httpx.WriteError(w, r, httpx.ErrGroupMemberRequired)
+	if _, err := groups.RequireMembership(r.Context(), h.ensureQueries(), groupID, userID); err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 
